@@ -6,7 +6,7 @@ import { type FetchPage, type FetchText, SourceError } from "./http.ts";
 import { DEFINE_INPUT, READ_INPUT, SEARCH_INPUT } from "./inputs.ts";
 import type { IndexedSite } from "./sources/indexed-site.ts";
 import { INDEXED_SITES } from "./sources/indexed-sites.ts";
-import { define, read, SEARCH_SOURCES, search } from "./tools.ts";
+import { define, read, readMatches, SEARCH_SOURCES, search, searchAll } from "./tools.ts";
 
 export type CliDeps = {
   fetchText: FetchText;
@@ -24,22 +24,32 @@ class UsageError extends Error {}
 
 const PAGES_PER_TICK = 10;
 const PROGRESS_EVERY_PAGES = 50;
+const MAX_REFS_PER_MATCH = 40;
+
+const READ_MATCH_INPUT = z.object({
+  refs: z.array(READ_INPUT.shape.ref).min(1).max(MAX_REFS_PER_MATCH),
+  match: z.string().trim().min(1).max(50),
+});
 
 const usage = (indexPath: string) => `用法：node sgi.mjs <指令> [參數]
 
   search <關鍵字…> [--sources ${SEARCH_SOURCES.join(",")}] [--page N]
+  search <關鍵字…> [--sources …] --all    自己翻完所有頁，只列標題、位置和 refs
   read <ref 或網址> [--part N]
+  read <ref 或網址…> --match <詞>    只回提到那個詞的段落；一次最多 ${MAX_REFS_PER_MATCH} 個 ref
   define <詞> [--page N]
   index    建立或更新本機索引（sokaglobal、daisakuikeda），第一次約 35 分鐘；中斷了可以再跑
   status   看本機索引建到哪裡
 
-結果是 JSON，欄位跟 MCP 版的同名工具一樣。
+結果是 JSON，欄位跟 MCP 版的同名工具一樣；--all 和 --match 只有這個程式有。
 本機索引：${indexPath}（可用環境變數 SGI_INDEX 換位置）`;
 
 const OPTIONS = {
   sources: { type: "string" },
   page: { type: "string" },
   part: { type: "string" },
+  all: { type: "boolean" },
+  match: { type: "string" },
 } as const;
 
 const optionalNumber = (text: string | undefined) => (text === undefined ? undefined : Number(text));
@@ -93,15 +103,27 @@ async function run(argv: string[], deps: CliDeps): Promise<unknown> {
   const [command, ...words] = positionals;
   switch (command) {
     case "search": {
+      if (values.all && values.page !== undefined) throw new UsageError("--all 會自己翻完所有頁，不能跟 --page 一起用");
       const input = SEARCH_INPUT.parse({
         query: words.join(" "),
         sources: values.sources?.split(",").map((source) => source.trim()).filter(Boolean),
         page: optionalNumber(values.page),
       });
-      return search(deps.fetchText, input, await deps.openIndex(false));
+      const db = await deps.openIndex(false);
+      return values.all ? searchAll(deps.fetchText, input, db) : search(deps.fetchText, input, db);
     }
-    case "read":
-      return read(deps.fetchText, READ_INPUT.parse({ ref: words.join(" "), part: optionalNumber(values.part) }));
+    case "read": {
+      if (values.match === undefined) {
+        return read(deps.fetchText, READ_INPUT.parse({ ref: words.join(" "), part: optionalNumber(values.part) }));
+      }
+      if (values.part !== undefined) throw new UsageError("--match 會找完整篇，不能跟 --part 一起用");
+      const { refs, match } = READ_MATCH_INPUT.parse({ refs: words, match: values.match });
+      const results: object[] = [];
+      for (const ref of refs) {
+        results.push(await readMatches(deps.fetchText, { ref, match }).catch((error: unknown) => ({ ref, error: describe(error) })));
+      }
+      return { match, results };
+    }
     case "define":
       return define(deps.fetchText, DEFINE_INPUT.parse({ term: words.join(" "), page: optionalNumber(values.page) }));
     case "index":

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { SEARCH_SOURCES } from "./tools.ts";
+import { MAX_SEARCH_PAGE, SEARCH_SOURCES } from "./tools.ts";
 
 /** What each tool accepts, shared by the MCP server and the command-line tool. */
 export const SEARCH_INPUT = z.object({
@@ -11,7 +11,7 @@ export const SEARCH_INPUT = z.object({
     .describe(
       "要查哪些來源，預設全部。gosho＝御書，lotus_sutra＝法華經並開結，twsgi＝台灣創價學會，sokaglobal＝創價學會全球網，daisakuikeda＝池田大作官方網站",
     ),
-  page: z.number().int().min(1).max(50).default(1).describe("第幾頁，預設 1"),
+  page: z.number().int().min(1).max(MAX_SEARCH_PAGE).default(1).describe("第幾頁，預設 1"),
 });
 
 export const READ_INPUT = z.object({

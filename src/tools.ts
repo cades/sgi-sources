@@ -27,6 +27,10 @@ export type SearchSource = (typeof SEARCH_SOURCES)[number];
 const SNIPPET_CHARS = 160;
 const PREVIEW_CHARS = 80;
 const PART_CHARS = 5000;
+const PASSAGE_MAX_CHARS = 400;
+const PASSAGE_CONTEXT_CHARS = 150;
+/** The furthest page `search` accepts, so `searchAll` stops there too. */
+export const MAX_SEARCH_PAGE = 50;
 
 const GOSHO = { source: "御書", category: "原典" } as const;
 const SUTRA = { source: "法華經並開結", category: "原典" } as const;
@@ -65,6 +69,26 @@ export function splitParts(text: string, max = PART_CHARS): string[] {
   }
   if (current || parts.length === 0) parts.push(current);
   return parts;
+}
+
+/** The paragraphs of `text` that mention `term`; a long paragraph is cut down to the text around each mention. */
+export function passagesWith(text: string, term: string): string[] {
+  return text
+    .split("\n")
+    .map((paragraph) => paragraph.trim())
+    .filter((paragraph) => paragraph.includes(term))
+    .flatMap((paragraph) => {
+      if (paragraph.length <= PASSAGE_MAX_CHARS) return [paragraph];
+      const spans: [number, number][] = [];
+      for (let at = paragraph.indexOf(term); at >= 0; at = paragraph.indexOf(term, at + term.length)) {
+        const start = Math.max(0, at - PASSAGE_CONTEXT_CHARS);
+        const end = Math.min(paragraph.length, at + term.length + PASSAGE_CONTEXT_CHARS);
+        const previous = spans.at(-1);
+        if (previous && start <= previous[1]) previous[1] = end;
+        else spans.push([start, end]);
+      }
+      return spans.map(([start, end]) => `${start > 0 ? "…" : ""}${paragraph.slice(start, end)}${end < paragraph.length ? "…" : ""}`);
+    });
 }
 
 const volumeLabel = (volume: string) => (volume === "別冊" ? "別冊" : `第 ${volume} 冊`);
@@ -217,6 +241,72 @@ export async function search(
   };
 }
 
+type GoshoResult = Awaited<ReturnType<typeof searchGosho>>["results"][number];
+
+const goshoPageOf = (ref: string) => parseRef(ref) as Extract<Ref, { kind: "gosho" }>;
+const volumeOrder = (volume: string) => (volume === "別冊" ? Number.MAX_SAFE_INTEGER : Number(volume));
+
+/** Each results page groups a letter on its own, so a letter found on several pages comes back several times. */
+function mergeGoshoLetters(results: GoshoResult[]): GoshoResult[] {
+  const letters = new Map<string, GoshoResult>();
+  for (const result of results) {
+    const { volume } = goshoPageOf(result.refs[0]);
+    const key = `${volume}|${result.title}`;
+    const seen = letters.get(key);
+    if (!seen) {
+      letters.set(key, result);
+      continue;
+    }
+    const pages = [...new Set([...seen.refs, ...result.refs].map((ref) => goshoPageOf(ref).page))].sort((a, b) => a - b);
+    letters.set(key, {
+      ...seen,
+      number: seen.number ?? result.number,
+      location: `${volumeLabel(volume)}，第 ${pages.join("、")} 頁`,
+      matched_in: [...new Set([...seen.matched_in, ...result.matched_in])],
+      refs: pages.map((page) => formatRef({ kind: "gosho", volume, page })),
+      url: goshoPageUrl({ volume, page: pages[0] }),
+    });
+  }
+  return [...letters.values()].sort((a, b) => {
+    const [first, second] = [goshoPageOf(a.refs[0]), goshoPageOf(b.refs[0])];
+    return volumeOrder(first.volume) - volumeOrder(second.volume) || first.page - second.page;
+  });
+}
+
+const withoutSnippet = ({ snippet: _snippet, ...rest }: { snippet?: unknown }) => rest;
+
+/** Every page of results for each source, as a list to pick from: titles, places and refs, without snippets. */
+export async function searchAll(
+  fetchText: FetchText,
+  { query, sources = [...SEARCH_SOURCES] }: { query: string; sources?: readonly SearchSource[] },
+  db: Db | null = null,
+) {
+  const outcomes = await Promise.all(
+    [...new Set(sources)].map(async (source) => {
+      const results: object[] = [];
+      let firstSummary: SearchOutcome["summary"] | undefined;
+      for (let page = 1; ; page++) {
+        const found = await search(fetchText, { query, sources: [source], page }, db);
+        const summary: SearchOutcome["summary"] = found.sources[0];
+        firstSummary ??= summary;
+        results.push(...found.results);
+        const hasMore = summary.has_more === true;
+        if (hasMore && page < MAX_SEARCH_PAGE) continue;
+        const failedPartway = "error" in summary && page > 1;
+        return {
+          summary: { ...firstSummary, ...("error" in summary ? { error: summary.error } : {}), has_more: hasMore || failedPartway, pages: page },
+          results: source === "gosho" ? mergeGoshoLetters(results as GoshoResult[]) : results,
+        };
+      }
+    }),
+  );
+  return {
+    query,
+    sources: outcomes.map(({ summary }) => summary),
+    results: outcomes.flatMap(({ results }) => results.map(withoutSnippet)),
+  };
+}
+
 const goshoRef = (id: GoshoPageId | null) => (id ? formatRef({ kind: "gosho", ...id }) : null);
 
 async function readGosho(fetchText: FetchText, ref: Extract<Ref, { kind: "gosho" }>) {
@@ -262,11 +352,11 @@ async function readSutra(fetchText: FetchText, ref: Extract<Ref, { kind: "sutra"
   };
 }
 
-async function readTwsgi(fetchText: FetchText, ref: Extract<Ref, { kind: "twsgi-news" | "twsgi-buddha" }>, part: number) {
+async function readTwsgi(fetchText: FetchText, ref: Extract<Ref, { kind: "twsgi-news" | "twsgi-buddha" }>, part: number, partChars: number) {
   const url = ref.kind === "twsgi-news" ? twsgiNewsUrl(ref.id) : twsgiBuddhaUrl(ref.id);
   const article = parseTwsgiArticle(await fetchText(url));
   if (!article) throw new SourceError(`找不到這篇文章：${formatRef(ref)}`);
-  const parts = splitParts(article.body);
+  const parts = splitParts(article.body, partChars);
   if (part > parts.length) throw new SourceError(`這篇只有 ${parts.length} 段`);
   return {
     ...TWSGI,
@@ -280,13 +370,13 @@ async function readTwsgi(fetchText: FetchText, ref: Extract<Ref, { kind: "twsgi-
   };
 }
 
-async function readIndexed(fetchText: FetchText, ref: Extract<Ref, { kind: "indexed" }>, part: number) {
+async function readIndexed(fetchText: FetchText, ref: Extract<Ref, { kind: "indexed" }>, part: number, partChars: number) {
   const site = indexedSite(ref.site);
   const url = site?.fetchUrlFor(ref.path);
   if (!site || !url) throw new SourceError(`看不懂「${formatRef(ref)}」`);
   const article = site.articleFor(ref.path, await fetchText(url));
   if (!article) throw new SourceError(`這一頁沒有可讀的內文：${formatRef(ref)}`);
-  const parts = splitParts(article.body);
+  const parts = splitParts(article.body, partChars);
   if (part > parts.length) throw new SourceError(`這篇只有 ${parts.length} 段`);
   const asRef = (link: string | null) => {
     const path = link ? site.refPathFor(new URL(link)) : null;
@@ -311,7 +401,7 @@ async function readIndexed(fetchText: FetchText, ref: Extract<Ref, { kind: "inde
   };
 }
 
-export async function read(fetchText: FetchText, { ref: input, part = 1 }: { ref: string; part?: number }) {
+async function readParts(fetchText: FetchText, input: string, part: number, partChars: number) {
   const ref = parseRef(input);
   switch (ref.kind) {
     case "gosho":
@@ -320,10 +410,26 @@ export async function read(fetchText: FetchText, { ref: input, part = 1 }: { ref
       return readSutra(fetchText, ref);
     case "twsgi-news":
     case "twsgi-buddha":
-      return readTwsgi(fetchText, ref, part);
+      return readTwsgi(fetchText, ref, part, partChars);
     case "indexed":
-      return readIndexed(fetchText, ref, part);
+      return readIndexed(fetchText, ref, part, partChars);
   }
+}
+
+export const read = (fetchText: FetchText, { ref, part = 1 }: { ref: string; part?: number }) =>
+  readParts(fetchText, ref, part, PART_CHARS);
+
+const TEXT_FIELDS = ["classical", "original", "vernacular", "body", "footnotes"] as const;
+const PART_FIELDS = ["part", "parts"] as const;
+
+/** The same page or article as `read`, whole, with its text replaced by the passages that mention `match`. */
+export async function readMatches(fetchText: FetchText, { ref, match }: { ref: string; match: string }) {
+  const page: Record<string, unknown> = await readParts(fetchText, ref, 1, Number.POSITIVE_INFINITY);
+  const matches = TEXT_FIELDS.flatMap((field) =>
+    [page[field] ?? []].flat().flatMap((text) => passagesWith(String(text), match).map((passage) => ({ field, text: passage }))),
+  );
+  const omitted: readonly string[] = [...TEXT_FIELDS, ...PART_FIELDS];
+  return { ...Object.fromEntries(Object.entries(page).filter(([key]) => !omitted.includes(key))), matches };
 }
 
 export async function define(fetchText: FetchText, { term, page = 1 }: { term: string; page?: number }) {

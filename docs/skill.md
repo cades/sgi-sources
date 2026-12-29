@@ -55,10 +55,14 @@ network_access = true
 node sgi.mjs search 開目抄 --sources gosho
 node sgi.mjs read gosho/1/229
 node sgi.mjs define 一念三千
+node sgi.mjs search 一念三千 --all
+node sgi.mjs read gosho/1/424 gosho/3/378 --match 一念三千
 node sgi.mjs --help
 ```
 
 結果是 JSON，欄位跟 MCP 版的 `search`、`read`、`define` 一樣。
+
+`--all` 和 `--match` 只有 skill 版有，給「一個詞在幾十篇裡出現」的題目用：`search --all` 自己翻完所有頁、只列標題和位置，`read --match` 一次讀很多篇、只回提到那個詞的段落。這樣 AI 不用自己寫迴圈和篩選指令。
 
 ## 建本機索引（選配）
 

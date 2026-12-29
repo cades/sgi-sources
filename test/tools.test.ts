@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { FetchText } from "../src/http.ts";
 import { parseRef } from "../src/refs.ts";
-import { define, read, search, snippetAround, splitParts } from "../src/tools.ts";
+import { define, passagesWith, read, search, snippetAround, splitParts } from "../src/tools.ts";
 
 const field = (value: object | undefined, key: string) => (value as Record<string, unknown> | undefined)?.[key];
 
@@ -136,4 +136,14 @@ test("分段：照換行切，每段不超過上限，單行太長也會切開",
   assert.deepEqual(parts, ["一一一一\n二二二二", "三三三三三三三三三三", "三三"]);
   assert.ok(parts.every((part) => part.length <= 10));
   assert.deepEqual(splitParts(""), [""]);
+});
+
+test("找段落：短段落整段回；很長的段落只留那個詞前後，有刪節就加 …，靠近的併成一段", () => {
+  assert.deepEqual(passagesWith("第一段。\n　　第二段有佛界。\n第三段。", "佛界"), ["第二段有佛界。"]);
+  assert.deepEqual(passagesWith("沒有那個詞。", "佛界"), []);
+  const long = `${"前".repeat(300)}佛界${"中".repeat(20)}佛界${"後".repeat(600)}佛界`;
+  const [near, far, ...rest] = passagesWith(long, "佛界");
+  assert.deepEqual(rest, []);
+  assert.equal(near, `…${"前".repeat(150)}佛界${"中".repeat(20)}佛界${"後".repeat(150)}…`);
+  assert.equal(far, `…${"後".repeat(150)}佛界`);
 });
