@@ -173,6 +173,12 @@ async function searchTwsgi(fetchText: FetchText, query: string, page: number) {
 type SearchOutcome = { summary: { source: string } & Record<string, unknown>; results: object[] };
 type Searcher = (fetchText: FetchText, query: string, page: number, db: Db | null) => Promise<SearchOutcome>;
 
+/** `printed_in` only when the page is known, so its absence never reads as "not in the book". */
+function printedIn(site: IndexedSite, refPath: string) {
+  const location = site.printedIn?.(refPath);
+  return location ? { printed_in: location } : {};
+}
+
 const NO_INDEX_NOTE = "沒有建這個網站的索引，所以沒有搜尋；查不到不代表網站上沒有";
 
 function indexStatusNote({ checked, pending }: { checked: boolean; pending: number }) {
@@ -202,6 +208,7 @@ const searchIndexedSite =
         section: hit.section,
         date: hit.date,
         published_in: hit.source,
+        ...printedIn(site, hit.key.slice(site.id.length + 1)),
         snippet: hit.excerpt.replace(/\s*\n\s*/g, " "),
         refs: [hit.key],
         url: hit.url,
@@ -392,6 +399,7 @@ async function readIndexed(fetchText: FetchText, ref: Extract<Ref, { kind: "inde
     section: article.section,
     date: article.date,
     published_in: article.source,
+    ...printedIn(site, ref.path),
     part,
     parts: parts.length,
     body: parts[part - 1],
