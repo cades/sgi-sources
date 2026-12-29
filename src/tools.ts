@@ -292,8 +292,9 @@ export async function searchAll(
         results.push(...found.results);
         const hasMore = summary.has_more === true;
         if (hasMore && page < MAX_SEARCH_PAGE) continue;
+        const failedPartway = "error" in summary && page > 1;
         return {
-          summary: { ...firstSummary, ...("error" in summary ? { error: summary.error } : {}), has_more: hasMore, pages: page },
+          summary: { ...firstSummary, ...("error" in summary ? { error: summary.error } : {}), has_more: hasMore || failedPartway, pages: page },
           results: source === "gosho" ? mergeGoshoLetters(results as GoshoResult[]) : results,
         };
       }

@@ -40,7 +40,7 @@ node "${CLAUDE_SKILL_DIR}/sgi.mjs" search 一念三千 --all
 node "${CLAUDE_SKILL_DIR}/sgi.mjs" read gosho/1/424 gosho/3/378 sokaglobal/… --match 一念三千
 ```
 
-1. `search … --all` 拿到完整清單。每個來源的 `pages` 是翻了幾頁；`has_more` 還是 true 表示翻到上限（50 頁）還沒完，要跟使用者說清單不完整。
+1. `search … --all` 拿到完整清單。每個來源的 `pages` 是翻了幾頁；`has_more` 還是 true 表示清單不完整：翻到上限（50 頁）還沒完，或翻到一半有一頁失敗（這時同一個來源會有 `error`）。要跟使用者說清單不完整。
 2. 從清單挑要看的 refs，交給 `read … --match`。每筆結果的 `matches` 是提到那個詞的段落，`field` 說明是哪一種文字：`classical` 文言、`vernacular` 白話或語體、`original` 法華經原文、`body` 文章內文、`footnotes` 腳註。讀不到的那筆會有 `error`，其他筆照回。
 3. 很長的段落只留那個詞前後各 150 字，前後有刪節會加「…」。有「…」的不是完整段落，要引用完整原文就用 `read <ref>` 讀那一頁。
 4. `--match` 只找一模一樣的字，`matches` 是空的不代表那一頁沒談到這件事。

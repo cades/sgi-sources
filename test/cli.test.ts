@@ -133,6 +133,21 @@ test("search --all：自己翻到最後一頁，同一篇御書跨頁合併成�
   assert.equal("snippet" in result.results[0], false);
 });
 
+test("search --all：翻到一半有一頁失敗時，標出錯誤，而且說清單還沒完", async () => {
+  const h = harness({
+    serve: (url) => {
+      if (url.includes("&p=2")) throw new Error("網站逾時");
+      return threePageGoshoSearch(url);
+    },
+  });
+  assert.equal(await h.run("search", "測試詞", "--sources", "gosho", "--all"), 0);
+  const [gosho] = h.json().sources;
+  assert.match(gosho.error, /網站逾時/);
+  assert.equal(gosho.has_more, true);
+  assert.equal(gosho.pages, 2);
+  assert.equal(h.json().results.length, 2);
+});
+
 test("search --all：沒建索引的網站照樣標示沒有索引", async () => {
   const h = harness();
   assert.equal(await h.run("search", "人間革命", "--sources", "sokaglobal", "--all"), 0);

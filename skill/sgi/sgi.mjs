@@ -13339,11 +13339,12 @@ async function searchAll(fetchText, { query, sources = [...SEARCH_SOURCES] }, db
 			results.push(...found.results);
 			const hasMore = summary.has_more === true;
 			if (hasMore && page < 50) continue;
+			const failedPartway = "error" in summary && page > 1;
 			return {
 				summary: {
 					...firstSummary,
 					..."error" in summary ? { error: summary.error } : {},
-					has_more: hasMore,
+					has_more: hasMore || failedPartway,
 					pages: page
 				},
 				results: source === "gosho" ? mergeGoshoLetters(results) : results
