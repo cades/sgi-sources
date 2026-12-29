@@ -13036,6 +13036,8 @@ var SEARCH_SOURCES = [
 var SNIPPET_CHARS = 160;
 var PREVIEW_CHARS = 80;
 var PART_CHARS = 5e3;
+var PASSAGE_MAX_CHARS = 400;
+var PASSAGE_CONTEXT_CHARS = 150;
 var GOSHO = {
 	source: "御書",
 	category: "原典"
@@ -13078,6 +13080,21 @@ function splitParts(text, max = PART_CHARS) {
 	}
 	if (current || parts.length === 0) parts.push(current);
 	return parts;
+}
+/** The paragraphs of `text` that mention `term`; a long paragraph is cut down to the text around each mention. */
+function passagesWith(text, term) {
+	return text.split("\n").map((paragraph) => paragraph.trim()).filter((paragraph) => paragraph.includes(term)).flatMap((paragraph) => {
+		if (paragraph.length <= PASSAGE_MAX_CHARS) return [paragraph];
+		const spans = [];
+		for (let at = paragraph.indexOf(term); at >= 0; at = paragraph.indexOf(term, at + term.length)) {
+			const start = Math.max(0, at - PASSAGE_CONTEXT_CHARS);
+			const end = Math.min(paragraph.length, at + term.length + PASSAGE_CONTEXT_CHARS);
+			const previous = spans.at(-1);
+			if (previous && start <= previous[1]) previous[1] = end;
+			else spans.push([start, end]);
+		}
+		return spans.map(([start, end]) => `${start > 0 ? "…" : ""}${paragraph.slice(start, end)}${end < paragraph.length ? "…" : ""}`);
+	});
 }
 var volumeLabel = (volume) => volume === "別冊" ? "別冊" : `第 ${volume} 冊`;
 function splitGoshoTitle(raw) {
@@ -13270,6 +13287,75 @@ async function search(fetchText, { query, sources = [...SEARCH_SOURCES], page = 
 		results: outcomes.flatMap(({ results }) => results)
 	};
 }
+var goshoPageOf = (ref) => parseRef(ref);
+var volumeOrder = (volume) => volume === "別冊" ? Number.MAX_SAFE_INTEGER : Number(volume);
+/** Each results page groups a letter on its own, so a letter found on several pages comes back several times. */
+function mergeGoshoLetters(results) {
+	const letters = /* @__PURE__ */ new Map();
+	for (const result of results) {
+		const { volume } = goshoPageOf(result.refs[0]);
+		const key = `${volume}|${result.title}`;
+		const seen = letters.get(key);
+		if (!seen) {
+			letters.set(key, result);
+			continue;
+		}
+		const pages = [...new Set([...seen.refs, ...result.refs].map((ref) => goshoPageOf(ref).page))].sort((a, b) => a - b);
+		letters.set(key, {
+			...seen,
+			number: seen.number ?? result.number,
+			location: `${volumeLabel(volume)}，第 ${pages.join("、")} 頁`,
+			matched_in: [.../* @__PURE__ */ new Set([...seen.matched_in, ...result.matched_in])],
+			refs: pages.map((page) => formatRef({
+				kind: "gosho",
+				volume,
+				page
+			})),
+			url: goshoPageUrl({
+				volume,
+				page: pages[0]
+			})
+		});
+	}
+	return [...letters.values()].sort((a, b) => {
+		const [first, second] = [goshoPageOf(a.refs[0]), goshoPageOf(b.refs[0])];
+		return volumeOrder(first.volume) - volumeOrder(second.volume) || first.page - second.page;
+	});
+}
+var withoutSnippet = ({ snippet: _snippet, ...rest }) => rest;
+/** Every page of results for each source, as a list to pick from: titles, places and refs, without snippets. */
+async function searchAll(fetchText, { query, sources = [...SEARCH_SOURCES] }, db = null) {
+	const outcomes = await Promise.all([...new Set(sources)].map(async (source) => {
+		const results = [];
+		let firstSummary;
+		for (let page = 1;; page++) {
+			const found = await search(fetchText, {
+				query,
+				sources: [source],
+				page
+			}, db);
+			const summary = found.sources[0];
+			firstSummary ??= summary;
+			results.push(...found.results);
+			const hasMore = summary.has_more === true;
+			if (hasMore && page < 50) continue;
+			return {
+				summary: {
+					...firstSummary,
+					..."error" in summary ? { error: summary.error } : {},
+					has_more: hasMore,
+					pages: page
+				},
+				results: source === "gosho" ? mergeGoshoLetters(results) : results
+			};
+		}
+	}));
+	return {
+		query,
+		sources: outcomes.map(({ summary }) => summary),
+		results: outcomes.flatMap(({ results }) => results.map(withoutSnippet))
+	};
+}
 var goshoRef = (id) => id ? formatRef({
 	kind: "gosho",
 	...id
@@ -13321,11 +13407,11 @@ async function readSutra(fetchText, ref) {
 		}) : null
 	};
 }
-async function readTwsgi(fetchText, ref, part) {
+async function readTwsgi(fetchText, ref, part, partChars) {
 	const url = ref.kind === "twsgi-news" ? twsgiNewsUrl(ref.id) : twsgiBuddhaUrl(ref.id);
 	const article = parseTwsgiArticle(await fetchText(url));
 	if (!article) throw new SourceError(`找不到這篇文章：${formatRef(ref)}`);
-	const parts = splitParts(article.body);
+	const parts = splitParts(article.body, partChars);
 	if (part > parts.length) throw new SourceError(`這篇只有 ${parts.length} 段`);
 	return {
 		...TWSGI,
@@ -13338,13 +13424,13 @@ async function readTwsgi(fetchText, ref, part) {
 		body: parts[part - 1]
 	};
 }
-async function readIndexed(fetchText, ref, part) {
+async function readIndexed(fetchText, ref, part, partChars) {
 	const site = indexedSite(ref.site);
 	const url = site?.fetchUrlFor(ref.path);
 	if (!site || !url) throw new SourceError(`看不懂「${formatRef(ref)}」`);
 	const article = site.articleFor(ref.path, await fetchText(url));
 	if (!article) throw new SourceError(`這一頁沒有可讀的內文：${formatRef(ref)}`);
-	const parts = splitParts(article.body);
+	const parts = splitParts(article.body, partChars);
 	if (part > parts.length) throw new SourceError(`這篇只有 ${parts.length} 段`);
 	const asRef = (link) => {
 		const path = link ? site.refPathFor(new URL(link)) : null;
@@ -13372,15 +13458,37 @@ async function readIndexed(fetchText, ref, part) {
 		next: asRef(article.next)
 	};
 }
-async function read(fetchText, { ref: input, part = 1 }) {
+async function readParts(fetchText, input, part, partChars) {
 	const ref = parseRef(input);
 	switch (ref.kind) {
 		case "gosho": return readGosho(fetchText, ref);
 		case "sutra": return readSutra(fetchText, ref);
 		case "twsgi-news":
-		case "twsgi-buddha": return readTwsgi(fetchText, ref, part);
-		case "indexed": return readIndexed(fetchText, ref, part);
+		case "twsgi-buddha": return readTwsgi(fetchText, ref, part, partChars);
+		case "indexed": return readIndexed(fetchText, ref, part, partChars);
 	}
+}
+var read = (fetchText, { ref, part = 1 }) => readParts(fetchText, ref, part, PART_CHARS);
+var TEXT_FIELDS = [
+	"classical",
+	"original",
+	"vernacular",
+	"body",
+	"footnotes"
+];
+var PART_FIELDS = ["part", "parts"];
+/** The same page or article as `read`, whole, with its text replaced by the passages that mention `match`. */
+async function readMatches(fetchText, { ref, match }) {
+	const page = await readParts(fetchText, ref, 1, Number.POSITIVE_INFINITY);
+	const matches = TEXT_FIELDS.flatMap((field) => [page[field] ?? []].flat().flatMap((text) => passagesWith(String(text), match).map((passage) => ({
+		field,
+		text: passage
+	}))));
+	const omitted = [...TEXT_FIELDS, ...PART_FIELDS];
+	return {
+		...Object.fromEntries(Object.entries(page).filter(([key]) => !omitted.includes(key))),
+		matches
+	};
 }
 async function define(fetchText, { term, page = 1 }) {
 	const result = parseDictionarySearch(await fetchText(dictionaryUrl(term, page)));
@@ -13420,20 +13528,29 @@ var DEFINE_INPUT = object({
 var UsageError = class extends Error {};
 var PAGES_PER_TICK = 10;
 var PROGRESS_EVERY_PAGES = 50;
+var MAX_REFS_PER_MATCH = 40;
+var READ_MATCH_INPUT = object({
+	refs: array(READ_INPUT.shape.ref).min(1).max(MAX_REFS_PER_MATCH),
+	match: string().trim().min(1).max(50)
+});
 var usage = (indexPath) => `用法：node sgi.mjs <指令> [參數]
 
   search <關鍵字…> [--sources ${SEARCH_SOURCES.join(",")}] [--page N]
+  search <關鍵字…> [--sources …] --all    自己翻完所有頁，只列標題、位置和 refs
   read <ref 或網址> [--part N]
+  read <ref 或網址…> --match <詞>    只回提到那個詞的段落；一次最多 ${MAX_REFS_PER_MATCH} 個 ref
   define <詞> [--page N]
   index    建立或更新本機索引（sokaglobal、daisakuikeda），第一次約 35 分鐘；中斷了可以再跑
   status   看本機索引建到哪裡
 
-結果是 JSON，欄位跟 MCP 版的同名工具一樣。
+結果是 JSON，欄位跟 MCP 版的同名工具一樣；--all 和 --match 只有這個程式有。
 本機索引：${indexPath}（可用環境變數 SGI_INDEX 換位置）`;
 var OPTIONS = {
 	sources: { type: "string" },
 	page: { type: "string" },
-	part: { type: "string" }
+	part: { type: "string" },
+	all: { type: "boolean" },
+	match: { type: "string" }
 };
 var optionalNumber = (text) => text === void 0 ? void 0 : Number(text);
 async function siteStatus(db, sites, indexPath) {
@@ -13498,17 +13615,38 @@ async function run(argv, deps) {
 	const [command, ...words] = positionals;
 	switch (command) {
 		case "search": {
+			if (values.all && values.page !== void 0) throw new UsageError("--all 會自己翻完所有頁，不能跟 --page 一起用");
 			const input = SEARCH_INPUT.parse({
 				query: words.join(" "),
 				sources: values.sources?.split(",").map((source) => source.trim()).filter(Boolean),
 				page: optionalNumber(values.page)
 			});
-			return search(deps.fetchText, input, await deps.openIndex(false));
+			const db = await deps.openIndex(false);
+			return values.all ? searchAll(deps.fetchText, input, db) : search(deps.fetchText, input, db);
 		}
-		case "read": return read(deps.fetchText, READ_INPUT.parse({
-			ref: words.join(" "),
-			part: optionalNumber(values.part)
-		}));
+		case "read": {
+			if (values.match === void 0) return read(deps.fetchText, READ_INPUT.parse({
+				ref: words.join(" "),
+				part: optionalNumber(values.part)
+			}));
+			if (values.part !== void 0) throw new UsageError("--match 會找完整篇，不能跟 --part 一起用");
+			const { refs, match } = READ_MATCH_INPUT.parse({
+				refs: words,
+				match: values.match
+			});
+			const results = [];
+			for (const ref of refs) results.push(await readMatches(deps.fetchText, {
+				ref,
+				match
+			}).catch((error) => ({
+				ref,
+				error: describe(error)
+			})));
+			return {
+				match,
+				results
+			};
+		}
 		case "define": return define(deps.fetchText, DEFINE_INPUT.parse({
 			term: words.join(" "),
 			page: optionalNumber(values.page)

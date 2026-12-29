@@ -23,11 +23,27 @@ node "${CLAUDE_SKILL_DIR}/sgi.mjs" define 一念三千
 | 指令 | 做什麼 |
 |---|---|
 | `search <關鍵字…> [--sources gosho,lotus_sutra,twsgi,sokaglobal,daisakuikeda] [--page N]` | 查關鍵字，只回標題、出處、摘要和 refs |
+| `search <關鍵字…> [--sources …] --all` | 自己翻完所有頁，只回標題、位置和 refs（沒有摘要）；同一篇御書合併成一筆 |
 | `read <ref 或網址> [--part N]` | 讀原文，每次都從官網現抓 |
+| `read <ref 或網址…> --match <詞>` | 只回提到那個詞的段落，不回全文；一次最多 40 個 ref，用空格隔開 |
 | `define <詞> [--page N]` | 查佛教哲學大辭典 |
 | `status` | 看本機索引建到哪裡 |
 
 結果是 JSON，就是 rules.md 和 workflows.md 說的 search、read、define。出錯時訊息在 stderr、結束碼 1。
+
+## 一個詞在很多地方出現時
+
+要整理「某個詞在所有來源出現的地方」這種會查到幾十篇的題目，用這兩個指令，不要自己寫迴圈，也不要把 JSON 接到 `jq`、`grep` 去篩：
+
+```bash
+node "${CLAUDE_SKILL_DIR}/sgi.mjs" search 一念三千 --all
+node "${CLAUDE_SKILL_DIR}/sgi.mjs" read gosho/1/424 gosho/3/378 sokaglobal/… --match 一念三千
+```
+
+1. `search … --all` 拿到完整清單。每個來源的 `pages` 是翻了幾頁；`has_more` 還是 true 表示翻到上限（50 頁）還沒完，要跟使用者說清單不完整。
+2. 從清單挑要看的 refs，交給 `read … --match`。每筆結果的 `matches` 是提到那個詞的段落，`field` 說明是哪一種文字：`classical` 文言、`vernacular` 白話或語體、`original` 法華經原文、`body` 文章內文、`footnotes` 腳註。讀不到的那筆會有 `error`，其他筆照回。
+3. 很長的段落只留那個詞前後各 150 字，前後有刪節會加「…」。有「…」的不是完整段落，要引用完整原文就用 `read <ref>` 讀那一頁。
+4. `--match` 只找一模一樣的字，`matches` 是空的不代表那一頁沒談到這件事。
 
 這個程式只連 4 個官方網站。如果因為沙盒不能連網而失敗（例如 `fetch failed`、`ENOTFOUND`），告訴使用者要允許連網；Codex 是在 `~/.codex/config.toml` 加 `[sandbox_workspace_write]` 和 `network_access = true`。
 
