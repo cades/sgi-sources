@@ -60,4 +60,6 @@ export interface IndexedSite {
   refPathFor(url: URL): string | null;
   /** The article that a ref path names, out of the text fetched from fetchUrlFor(refPath). */
   articleFor(refPath: string, text: string): Article | null;
+  /** Volume and page where the article starts in a printed book, when that is known. */
+  printedIn?(refPath: string): string | null;
 }

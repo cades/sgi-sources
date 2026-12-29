@@ -1,5 +1,6 @@
 import { HTMLElement, inlineText, parse, textOf } from "../html.ts";
 import type { Article, CrawlPlan, IndexedDoc, IndexedSite, ParsedPage, SitemapEntry, Tier } from "./indexed-site.ts";
+import { WISDOM_PATH, wisdomBookLocation } from "./wisdom-book.ts";
 
 const ORIGIN = "https://www.sokaglobal.org";
 const SITE_ROOT = `${ORIGIN}/cht/`;
@@ -29,7 +30,7 @@ const NOT_INDEXED = new Set([
 
 /** Checked in order; a prefix covers its own index page ("x.html") and everything under "x/". */
 const PLANS: [prefix: string, priority: number, tier: Tier][] = [
-  ["resources/study-materials/buddhist-study/the-wisdom-for-creating-happiness-and-peace", 10, 1],
+  [WISDOM_PATH, 10, 1],
   ["resources/study-materials/buddhist-study/the-basics-of-nichiren-buddhism-for-the-new-era-of-worldwide-kosen-rufu", 11, 1],
   ["resources/study-materials/buddhist-concepts", 12, 1],
   [NHR, 13, 1],
@@ -359,4 +360,5 @@ export const sokaglobal: IndexedSite = {
   fetchUrlFor,
   refPathFor,
   articleFor: (refPath, text) => readPage(refPath, text)?.article ?? null,
+  printedIn: wisdomBookLocation,
 };
